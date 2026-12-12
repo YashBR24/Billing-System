@@ -19,8 +19,12 @@ const LoginPage = () => {
     setLoading(true);
 
     try {
-      await AuthService.login(email, password);
-      navigate('/dashboard');
+      const response = await AuthService.login(email, password);
+      if (response.needsOrgSelection) {
+        navigate('/select-organization');
+      } else {
+        navigate('/dashboard');
+      }
     } catch (error) {
       const resMessage =
         (error.response &&

@@ -1,14 +1,4 @@
 import mongoose from 'mongoose';
-import { createRequire } from 'module';
-
-const require = createRequire(import.meta.url);
-
-require('../models/Bill.js');
-require('../models/Purchase.js');
-require('../models/CreditNote.js');
-require('../models/DebitNote.js');
-require('../models/interestnote.js');
-require('../models/Settings.js');
 
 const Bill = mongoose.model('Bill');
 const Purchase = mongoose.model('Purchase');
@@ -55,18 +45,19 @@ function isInterState(buyerStateCode, supplierStateCode) {
   return buyerStateCode !== supplierStateCode;
 }
 
-async function getOwnStateCode() {
-  const settings = await Settings.getSettings();
+async function getOwnStateCode(organizationId) {
+  const settings = await Settings.getSettings(organizationId);
   if (settings && settings.companyGstNumber) {
     return extractStateCode(settings.companyGstNumber);
   }
   return null;
 }
 
-async function aggregateSales(startDate, endDate) {
+async function aggregateSales(startDate, endDate, organizationId) {
   const bills = await Bill.find({
     billDate: { $gte: startDate, $lte: endDate },
     status: { $ne: 'Cancelled' },
+    organizationId,
   }).lean();
 
   const result = {
@@ -84,7 +75,7 @@ async function aggregateSales(startDate, endDate) {
     count: bills.length,
   };
 
-  const ownStateCode = await getOwnStateCode();
+  const ownStateCode = await getOwnStateCode(organizationId);
 
   for (const bill of bills) {
     const amountAfterDiscount = bill.amountAfterDiscount || 0;
@@ -120,9 +111,10 @@ async function aggregateSales(startDate, endDate) {
   return result;
 }
 
-async function aggregatePurchases(startDate, endDate) {
+async function aggregatePurchases(startDate, endDate, organizationId) {
   const purchases = await Purchase.find({
     purchaseBillDate: { $gte: startDate, $lte: endDate },
+    organizationId,
   }).lean();
 
   const result = {
@@ -137,13 +129,15 @@ async function aggregatePurchases(startDate, endDate) {
     count: purchases.length,
   };
 
-  const ownStateCode = await getOwnStateCode();
+  const ownStateCode = await getOwnStateCode(organizationId);
 
   for (const purchase of purchases) {
     const supplierStateCode = extractStateCode(purchase.supplierDetailsSnapshot?.gstNumber) || ownStateCode;
     const interState = isInterState(ownStateCode, supplierStateCode);
 
-    const baseAmount = purchase.subTotal || purchase.amount || 0;
+    const baseAmount = purchase.purchaseType === 'OTHER'
+      ? (purchase.amount - (purchase.cgst || 0) - (purchase.sgst || 0))
+      : (purchase.subTotal || purchase.amount || 0);
     const cgstAmt = purchase.cgst || 0;
     const sgstAmt = purchase.sgst || 0;
     const igstAmt = purchase.igst || 0;
@@ -172,10 +166,11 @@ async function aggregatePurchases(startDate, endDate) {
   return result;
 }
 
-async function aggregateCreditNotes(startDate, endDate) {
+async function aggregateCreditNotes(startDate, endDate, organizationId) {
   const creditNotes = await CreditNote.find({
     creditNoteDate: { $gte: startDate, $lte: endDate },
     status: { $ne: 'Cancelled' },
+    organizationId,
   }).lean();
 
   const result = {
@@ -205,10 +200,11 @@ async function aggregateCreditNotes(startDate, endDate) {
   return result;
 }
 
-async function aggregateDebitNotes(startDate, endDate) {
+async function aggregateDebitNotes(startDate, endDate, organizationId) {
   const debitNotes = await DebitNote.find({
     debitNoteDate: { $gte: startDate, $lte: endDate },
     status: { $ne: 'Cancelled' },
+    organizationId,
   }).lean();
 
   const result = {
@@ -238,10 +234,11 @@ async function aggregateDebitNotes(startDate, endDate) {
   return result;
 }
 
-async function aggregateInterestNotes(startDate, endDate) {
+async function aggregateInterestNotes(startDate, endDate, organizationId) {
   const interestNotes = await InterestNote.find({
     interestNoteDate: { $gte: startDate, $lte: endDate },
     status: { $ne: 'Cancelled' },
+    organizationId,
   }).lean();
 
   const result = {
@@ -342,16 +339,16 @@ function buildGSTR3BTable(sales, purchases, creditNotes, debitNotes, interestNot
   };
 }
 
-async function getMonthlySummary(year, month) {
+async function getMonthlySummary(year, month, organizationId) {
   const { start, end } = getMonthRange(year, month);
   const fy = getFinancialYear(start);
 
   const [sales, purchases, creditNotes, debitNotes, interestNotes] = await Promise.all([
-    aggregateSales(start, end),
-    aggregatePurchases(start, end),
-    aggregateCreditNotes(start, end),
-    aggregateDebitNotes(start, end),
-    aggregateInterestNotes(start, end),
+    aggregateSales(start, end, organizationId),
+    aggregatePurchases(start, end, organizationId),
+    aggregateCreditNotes(start, end, organizationId),
+    aggregateDebitNotes(start, end, organizationId),
+    aggregateInterestNotes(start, end, organizationId),
   ]);
 
   const outputTax = round(sales.totalTax);
@@ -383,7 +380,7 @@ async function getMonthlySummary(year, month) {
   };
 }
 
-async function getFYSummary(financialYear) {
+async function getFYSummary(financialYear, organizationId) {
   const { start, end } = getFYRange(financialYear);
   const months = [];
 
@@ -396,7 +393,7 @@ async function getFYSummary(financialYear) {
   }
 
   const monthSummaries = await Promise.all(
-    months.map(({ year, month }) => getMonthlySummary(year, month))
+    months.map(({ year, month }) => getMonthlySummary(year, month, organizationId))
   );
 
   const totals = {
